@@ -32,6 +32,12 @@ router = APIRouter()
 logger = logging.getLogger()
 
 
+@router.get("/about")
+def about() -> dict[str, str]:
+    """Return basic server information expected by h5pyd."""
+    return {"name": "fastapi-h5"}
+
+
 @router.get("/datasets/{uuid}/value", response_model=None)
 def values(
     req: Request, uuid: H5UUID, select: str | None = None
