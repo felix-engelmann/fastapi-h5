@@ -31,6 +31,7 @@ _UUID_NAMESPACE = uuid_module.uuid5(
     "https://github.com/felix-engelmann/fastapi-h5",
 )
 
+
 def _path_to_uuid(path: list[str], collection_type: Literal["g-", "d-"]) -> H5UUID:
     abspath = "/" + "/".join(path)
     logger.debug("abspath %s", abspath)
