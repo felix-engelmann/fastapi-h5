@@ -1,3 +1,4 @@
+import base64
 import copy
 import logging
 import uuid as uuid_module
@@ -31,11 +32,21 @@ _UUID_NAMESPACE = uuid_module.uuid5(
 )
 
 
-def _path_to_uuid(path: list[str], collection_type: Literal["g-", "d-"]) -> H5UUID:
+def _path_to_uuid(
+    path: list[str],
+    collection_type: Literal["g-", "d-"],
+    *,
+    include_path: bool = False,
+) -> H5UUID:
     abspath = "/" + "/".join(path)
-    logger.debug("abspath %s", abspath)
     object_uuid = uuid_module.uuid5(_UUID_NAMESPACE, collection_type + abspath)
-    return H5UUID(collection_type + str(object_uuid))
+    object_id = H5UUID(collection_type + str(object_uuid))
+
+    # h5pyd validates the IDs advertised in metadata as UUIDs.
+    if not include_path:
+        return object_id
+    encoded_path = base64.urlsafe_b64encode(abspath.encode()).decode().rstrip("=")
+    return H5UUID(f"{object_id}~{encoded_path}")
 
 
 def _get_obj_at_path(
@@ -49,6 +60,8 @@ def _get_obj_at_path(
         logger.debug("path part is: %s", p)
         if p == "":
             continue
+        if not isinstance(obj, dict):
+            raise KeyError(p)
         logger.debug("traverse %s", obj)
         obj = obj[p]
         clean_path.append(p)
@@ -62,6 +75,7 @@ def _uuid_to_obj(data: dict[str, Any], uuid: str) -> tuple[Any, list[str]]:
     if prefix not in ("g", "d"):
         raise KeyError(uuid)
 
+    identifier, has_path, encoded_path = identifier.partition("~")
     try:
         object_uuid = uuid_module.UUID(identifier)
     except ValueError as exc:
@@ -69,6 +83,28 @@ def _uuid_to_obj(data: dict[str, Any], uuid: str) -> tuple[Any, list[str]]:
 
     collection_type: Literal["g-", "d-"] = "g-" if prefix == "g" else "d-"
     canonical_id = collection_type + str(object_uuid)
+
+    if has_path:
+        try:
+            padded_path = encoded_path + "=" * (-len(encoded_path) % 4)
+            abspath = base64.b64decode(
+                padded_path, altchars=b"-_", validate=True
+            ).decode()
+        except ValueError as exc:
+            raise KeyError(uuid) from exc
+        if not abspath.startswith("/"):
+            raise KeyError(uuid)
+        path = [] if abspath == "/" else abspath[1:].split("/")
+        if any(not part or part.endswith("_attrs") for part in path):
+            raise KeyError(uuid)
+        if _path_to_uuid(path, collection_type, include_path=True) != (
+            f"{canonical_id}~{encoded_path}"
+        ):
+            raise KeyError(uuid)
+        obj, path = _get_obj_at_path(data, path)
+        if isinstance(obj, dict) != (prefix == "g"):
+            raise KeyError(uuid)
+        return obj, path
 
     def find(obj: Any, path: list[str]) -> tuple[Any, list[str]] | None:
         if _path_to_uuid(path, collection_type) == canonical_id:

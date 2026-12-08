@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from readerwriterlock.rwlock import RWLockFair
 
-from fastapi_h5.utils import _path_to_uuid
+from fastapi_h5.utils import _path_to_uuid, _uuid_to_obj
 
 
 @pytest.mark.asyncio
@@ -229,7 +229,7 @@ async def test_slice(h5_app: FastAPI) -> None:
         }, nullcontext()
 
     h5_app.state.get_data = get_data
-    image_id = _path_to_uuid(["image"], "d-")
+    image_id = _path_to_uuid(["image"], "d-", include_path=True)
 
     async with aiohttp.ClientSession() as session:
         comr_data = await session.get(
@@ -244,6 +244,32 @@ async def test_slice(h5_app: FastAPI) -> None:
         arr = np.frombuffer(raw, dtype=np.int64)
         assert np.array_equal(orig[2:5, 7:20].reshape(-1), arr)
         logging.info("got data %s", arr)
+
+
+def test_encoded_object_id_resolves_without_scanning() -> None:
+    class NoScanDict(dict):
+        def items(self):
+            pytest.fail("An encoded object ID should resolve without scanning")
+
+    path = ["spaced group", "mått"]
+    object_id = _path_to_uuid(path, "d-", include_path=True)
+    data = NoScanDict({"spaced group": {"mått": 42}, "other": 99})
+    assert _uuid_to_obj(data, object_id) == (42, path)
+
+    data["spaced group"]["mått"] = 43
+    assert _uuid_to_obj(data, object_id) == (43, path)
+
+    other_id = _path_to_uuid(["other"], "d-", include_path=True)
+    other_path = other_id.partition("~")[2]
+    with pytest.raises(KeyError):
+        _uuid_to_obj(data, f"{object_id.partition('~')[0]}~{other_path}")
+
+
+def test_long_path_can_be_included_in_url() -> None:
+    name = "x" * 200
+    object_id = _path_to_uuid([name], "d-", include_path=True)
+    assert len(object_id) > 255
+    assert _uuid_to_obj({name: 42}, object_id) == (42, [name])
 
 
 def test_dtype_to_h5() -> None:
