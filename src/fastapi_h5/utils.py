@@ -1,4 +1,3 @@
-import base64
 import copy
 import logging
 import uuid as uuid_module

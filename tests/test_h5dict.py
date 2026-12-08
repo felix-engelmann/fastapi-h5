@@ -168,15 +168,16 @@ async def test_root(h5_app: FastAPI) -> None:
         return data, nullcontext()
 
     h5_app.state.get_data = get_data
+    image_id = _path_to_uuid(["image"], "d-")
+    image_url = f"http://localhost:5000/results/datasets/{image_id}/value"
 
     async with aiohttp.ClientSession() as session:
         st = await session.get("http://localhost:5000/results")
         data = await st.json()
         logging.info("content %s", data)
 
-        comr_data = await session.get(
-            "http://localhost:5000/results/datasets/d-h5dict-2F696D616765/value"
-        )
+        comr_data = await session.get(image_url, headers={"Accept-Encoding": "gzip"})
+        comr_data.raise_for_status()
         data_len = comr_data.content_length
         logging.info("data len %d", data_len)
         logging.info("headers are %s", comr_data.headers.items())
@@ -185,9 +186,10 @@ async def test_root(h5_app: FastAPI) -> None:
 
     async with aiohttp.ClientSession() as session:
         comr_data = await session.get(
-            "http://localhost:5000/results/datasets/d-h5dict-2F696D616765/value",
+            image_url,
             headers={"Accept-Encoding": "deflate"},
         )
+        comr_data.raise_for_status()
         data_len = comr_data.content_length
         logging.info("data len %d", data_len)
         logging.info("headers are %s", comr_data.headers.items())
@@ -227,12 +229,15 @@ async def test_slice(h5_app: FastAPI) -> None:
         }, nullcontext()
 
     h5_app.state.get_data = get_data
+    image_id = _path_to_uuid(["image"], "d-")
 
     async with aiohttp.ClientSession() as session:
         comr_data = await session.get(
-            "http://localhost:5000/results/datasets/d-h5dict-2F696D616765/value?select=[2:5,7:20]",
+            f"http://localhost:5000/results/datasets/{image_id}/value",
+            params={"select": "[2:5,7:20]"},
             headers={"Accept-Encoding": "deflate"},
         )
+        comr_data.raise_for_status()
         orig = np.array([[r * 100 + c for c in range(10)] for r in range(10)])
         logging.info("original %s", orig.dtype)
         raw = await comr_data.content.read()
