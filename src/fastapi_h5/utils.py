@@ -63,12 +63,6 @@ def _uuid_to_obj(data: dict[str, Any], uuid: str) -> tuple[Any, list[str]]:
     if prefix not in ("g", "d"):
         raise KeyError(uuid)
 
-    # Keep accepting IDs issued by older versions of fastapi-h5.
-    if identifier.startswith("h5dict-"):
-        path = base64.b16decode(identifier.removeprefix("h5dict-")).decode()
-        logger.debug("legacy UUID path %s", path)
-        return _get_obj_at_path(data, path)
-
     try:
         object_uuid = uuid_module.UUID(identifier)
     except ValueError as exc:
