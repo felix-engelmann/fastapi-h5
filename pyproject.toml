@@ -15,20 +15,22 @@ license-files = ["LICENSE"]
 dynamic = ["version"]
 
 dependencies = [
-    "fastapi",
-    "numpy"
+    "fastapi>=0.100",
+    "numpy>=1.26.4",
+    "pydantic>=2.7,<3",
 ]
 
 
 [project.optional-dependencies]
 tests = [
-    "uvicorn",
-    "pytest",
-    "pytest-asyncio",
-    "aiohttp",
-    "h5pyd",
-    "readerwriterlock",
-    "opencv-python-headless",
+    "uvicorn>=0.30",
+    "pytest>=8.2",
+    "pytest-asyncio>=0.24",
+    "aiohttp>=3.10",
+    "h5pyd>=0.24,<1; python_version < '3.11'",
+    "h5pyd>=1.0,<2; python_version >= '3.11'",
+    "readerwriterlock>=1.0.10",
+    "opencv-python-headless>=4.10.0.84",
 ]
 
 [project.urls]
@@ -36,10 +38,13 @@ Homepage = "https://github.com/felix-engelmann/fastapi-h5"
 Issues = "https://github.com/felix-engelmann/fastapi-h5/issues"
 
 [build-system]
-requires = ["setuptools>=64", "setuptools-scm>=8"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools_scm]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 plugins = [

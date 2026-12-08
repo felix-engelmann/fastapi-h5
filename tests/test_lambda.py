@@ -9,20 +9,14 @@ import cv2
 import h5pyd
 import numpy as np
 import pytest
-import uvicorn
 from fastapi import FastAPI
 
-from fastapi_h5 import router
 from fastapi_h5.h5types import H5CalculatedDataset, H5SimpleShape
 from fastapi_h5.utils import _canonical_to_h5
 
 
 @pytest.mark.asyncio
-async def test_lambda() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_lambda(h5_app: FastAPI) -> None:
     def get_data() -> Tuple[dict[str, Any], ContextManager[Any]]:
         def get_42():
             return 42
@@ -48,13 +42,7 @@ async def test_lambda() -> None:
         }
         return data, nullcontext()  # type: ignore
 
-    app.state.get_data = get_data
-
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    h5_app.state.get_data = get_data
 
     def work() -> None:
         f = h5pyd.File(
@@ -68,18 +56,9 @@ async def test_lambda() -> None:
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, work)
 
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)
-
 
 @pytest.mark.asyncio
-async def test_caching() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_caching(h5_app: FastAPI) -> None:
     def get_data() -> Tuple[dict[str, Any], ContextManager[Any]]:
         def rand():
             return np.ones((100, 100)) * random.random()
@@ -87,13 +66,7 @@ async def test_caching() -> None:
         data = {"random": rand}
         return data, nullcontext()  # type: ignore
 
-    app.state.get_data = get_data
-
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    h5_app.state.get_data = get_data
 
     def work() -> None:
         f = h5pyd.File(
@@ -112,18 +85,9 @@ async def test_caching() -> None:
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, work)
 
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)
-
 
 @pytest.mark.asyncio
-async def test_fancy() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_fancy(h5_app: FastAPI) -> None:
     def get_data() -> Tuple[dict[str, Any], ContextManager[Any]]:
         def get_ds():
             arr = np.ones((10, 10))
@@ -148,13 +112,7 @@ async def test_fancy() -> None:
         data = {"fullds": get_ds, "onlymeta": get_meta}
         return data, nullcontext()  # type: ignore
 
-    app.state.get_data = get_data
-
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    h5_app.state.get_data = get_data
 
     def work() -> None:
         f = h5pyd.File(
@@ -168,8 +126,3 @@ async def test_fancy() -> None:
 
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, work)
-
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)

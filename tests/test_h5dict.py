@@ -7,19 +7,14 @@ import aiohttp
 import h5pyd
 import numpy as np
 import pytest
-import uvicorn
 from fastapi import FastAPI
 from readerwriterlock.rwlock import RWLockFair
 
-from fastapi_h5 import router
+from fastapi_h5.utils import _path_to_uuid
 
 
 @pytest.mark.asyncio
-async def test_mapping() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_mapping(h5_app: FastAPI) -> None:
     def get_data() -> Tuple[dict[str, Any], ContextManager[None]]:
         data = {
             "map": {
@@ -50,13 +45,7 @@ async def test_mapping() -> None:
         }
         return data, nullcontext()
 
-    app.state.get_data = get_data
-
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    h5_app.state.get_data = get_data
 
     async with aiohttp.ClientSession() as session:
         st = await session.get("http://localhost:5000/results")
@@ -75,21 +64,11 @@ async def test_mapping() -> None:
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, work)
 
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)
-
 
 @pytest.mark.asyncio
-async def test_lock() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_lock(h5_app: FastAPI) -> None:
     rw_lock = RWLockFair()
     r_lock = rw_lock.gen_rlock()
-    r_lock2 = rw_lock.gen_rlock()
     w_lock = rw_lock.gen_wlock()
 
     def get_data() -> Tuple[dict[str, Any], ContextManager[Any]]:
@@ -109,79 +88,64 @@ async def test_lock() -> None:
             "hello": "World",
             "_attrs": {"NX_class": "NXentry"},
         }
-        return data, r_lock  # type: ignore
+        return data, rw_lock.gen_rlock()  # type: ignore
 
-    app.state.get_data = get_data
+    h5_app.state.get_data = get_data
 
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    endpoint = "http://localhost:5000/results"
 
-    def work() -> None:
-        f = h5pyd.File(
-            "/", "r", endpoint="http://localhost:5000/results", timeout=1, retries=0
-        )
-        w_lock.acquire()
-        logging.info("Write Lock acquired")
-        with pytest.raises(KeyError):
-            f["live"]
-        with pytest.raises(KeyError):
-            f["other"]
-        with pytest.raises(KeyError):
-            f["spaced group"]
-        with pytest.raises(KeyError):
-            f["spaced group/space ds"]
-        with pytest.raises(KeyError):
-            f["image"]
-        with pytest.raises(KeyError):
-            f["specialtyp"]
-        with pytest.raises(KeyError):
-            f["hello"]
-        with pytest.raises(KeyError):
-            f["composite"][:]
-        w_lock.release()
-        logging.info("Write Lock released")
+    def dataset_url(path: str) -> str:
+        return f"{endpoint}/datasets/{_path_to_uuid(path.split('/'), 'd-')}"
 
-        r_lock2.acquire()
-        logging.info("Read Lock acquired")
-        logging.info("file %s", f["live"][()])
-        logging.info("typ %s", f["specialtyp"])
-        logging.info("comp %s", f["composite"])
-        logging.info("comp data %s", f["composite"][:])
-        logging.info("spaces %s", list(f["spaced group"].keys()))
-        assert list(f["spaced group"].keys()) == ["space ds"]
-        assert f["spaced group"].attrs["spaced attr"] == 3
-        assert f["spaced group/space ds"][()] == 4
-        assert f["spaced group/space ds"].attrs["bla"] == 5
-        assert f["specialtyp"].dtype == ">u8"
-        assert f["specialtyp"].attrs["NXdata"] == "NXspecial"
-        assert f["other"].attrs["NX_class"] == "NXother"
-        assert f.attrs["NX_class"] == "NXentry"
-        assert list(f["composite"].attrs["axes"]) == ["I", "q"]
-        assert f["composite"].dtype == np.dtype(
-            {"names": ["a", "b"], "formats": [float, int]}
-        )
-        assert np.array_equal(f["image"], np.ones((1000, 1000)))
-        r_lock2.release()
-        logging.info("Read Lock released")
+    targets = {
+        path: dataset_url(path)
+        for path in ("live", "spaced group/space ds", "image", "specialtyp", "hello")
+    }
+    for group in ("other", "spaced group"):
+        targets[group] = f"{endpoint}/groups/{_path_to_uuid([group], 'g-')}"
+    targets["composite values"] = f"{dataset_url('composite')}/value"
+
+    blocked_timeout = aiohttp.ClientTimeout(total=0.5)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+        with w_lock:
+            for name, url in targets.items():
+                with pytest.raises(asyncio.TimeoutError):
+                    async with session.get(url, timeout=blocked_timeout) as response:
+                        pytest.fail(
+                            f"{name} returned HTTP {response.status} with a write lock held"
+                        )
+
+        for url in targets.values():
+            async with session.get(url) as response:
+                response.raise_for_status()
+
+    def work_read_lock() -> None:
+        with r_lock, h5pyd.File("/", "r", endpoint=endpoint) as f:
+            logging.info("file %s", f["live"][()])
+            logging.info("typ %s", f["specialtyp"])
+            logging.info("comp %s", f["composite"])
+            logging.info("comp data %s", f["composite"][:])
+            logging.info("spaces %s", list(f["spaced group"].keys()))
+            assert list(f["spaced group"].keys()) == ["space ds"]
+            assert f["spaced group"].attrs["spaced attr"] == 3
+            assert f["spaced group/space ds"][()] == 4
+            assert f["spaced group/space ds"].attrs["bla"] == 5
+            assert f["specialtyp"].dtype == ">u8"
+            assert f["specialtyp"].attrs["NXdata"] == "NXspecial"
+            assert f["other"].attrs["NX_class"] == "NXother"
+            assert f.attrs["NX_class"] == "NXentry"
+            assert list(f["composite"].attrs["axes"]) == ["I", "q"]
+            assert f["composite"].dtype == np.dtype(
+                {"names": ["a", "b"], "formats": [float, int]}
+            )
+            assert np.array_equal(f["image"], np.ones((1000, 1000)))
 
     loop = asyncio.get_event_loop()
-    await loop.run_in_executor(None, work)
-
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)
+    await loop.run_in_executor(None, work_read_lock)
 
 
 @pytest.mark.asyncio
-async def test_root() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_root(h5_app: FastAPI) -> None:
     def get_data() -> Tuple[dict[str, Any], ContextManager[None]]:
         dt = np.dtype({"names": ["a", "b"], "formats": [float, int]})
 
@@ -203,22 +167,17 @@ async def test_root() -> None:
         }
         return data, nullcontext()
 
-    app.state.get_data = get_data
-
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    h5_app.state.get_data = get_data
+    image_id = _path_to_uuid(["image"], "d-")
+    image_url = f"http://localhost:5000/results/datasets/{image_id}/value"
 
     async with aiohttp.ClientSession() as session:
         st = await session.get("http://localhost:5000/results")
         data = await st.json()
         logging.info("content %s", data)
 
-        comr_data = await session.get(
-            "http://localhost:5000/results/datasets/d-h5dict-2F696D616765/value"
-        )
+        comr_data = await session.get(image_url, headers={"Accept-Encoding": "gzip"})
+        comr_data.raise_for_status()
         data_len = comr_data.content_length
         logging.info("data len %d", data_len)
         logging.info("headers are %s", comr_data.headers.items())
@@ -227,9 +186,10 @@ async def test_root() -> None:
 
     async with aiohttp.ClientSession() as session:
         comr_data = await session.get(
-            "http://localhost:5000/results/datasets/d-h5dict-2F696D616765/value",
+            image_url,
             headers={"Accept-Encoding": "deflate"},
         )
+        comr_data.raise_for_status()
         data_len = comr_data.content_length
         logging.info("data len %d", data_len)
         logging.info("headers are %s", comr_data.headers.items())
@@ -260,47 +220,30 @@ async def test_root() -> None:
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(None, work)
 
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)
-
 
 @pytest.mark.asyncio
-async def test_slice() -> None:
-    app = FastAPI()
-
-    app.include_router(router, prefix="/results")
-
+async def test_slice(h5_app: FastAPI) -> None:
     def get_data() -> Tuple[dict[str, Any], ContextManager[None]]:
         return {
             "image": [[r * 100 + c for c in range(10)] for r in range(10)],
         }, nullcontext()
 
-    app.state.get_data = get_data
-
-    config = uvicorn.Config(app, port=5000, log_level="debug")
-    server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
-    while server.started is False:
-        await asyncio.sleep(0.1)
+    h5_app.state.get_data = get_data
+    image_id = _path_to_uuid(["image"], "d-")
 
     async with aiohttp.ClientSession() as session:
         comr_data = await session.get(
-            "http://localhost:5000/results/datasets/d-h5dict-2F696D616765/value?select=[2:5,7:20]",
+            f"http://localhost:5000/results/datasets/{image_id}/value",
+            params={"select": "[2:5,7:20]"},
             headers={"Accept-Encoding": "deflate"},
         )
+        comr_data.raise_for_status()
         orig = np.array([[r * 100 + c for c in range(10)] for r in range(10)])
         logging.info("original %s", orig.dtype)
         raw = await comr_data.content.read()
         arr = np.frombuffer(raw, dtype=np.int64)
         assert np.array_equal(orig[2:5, 7:20].reshape(-1), arr)
         logging.info("got data %s", arr)
-
-    server.should_exit = True
-    await server_task
-
-    await asyncio.sleep(0.5)
 
 
 def test_dtype_to_h5() -> None:
