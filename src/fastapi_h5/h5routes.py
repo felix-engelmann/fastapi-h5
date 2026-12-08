@@ -89,8 +89,8 @@ def values(
     return Response(content=ret_bytes, media_type="application/octet-stream")
 
 
-@router.get("/datasets/{uuid}")
-def datasets(req: Request, uuid: H5UUID) -> H5Dataset:
+@router.get("/datasets/{uuid}", response_model_exclude_none=True)
+def datasets(req: Request, uuid: H5UUID, include_attrs: bool = False) -> H5Dataset:
     data, lock = req.app.state.get_data()
     with lock:
         obj, path = _uuid_to_obj(data, uuid)
@@ -99,6 +99,8 @@ def datasets(req: Request, uuid: H5UUID) -> H5Dataset:
         logger.debug("return dset %s", ret)
         if ret is None:
             raise HTTPException(status_code=404, detail="Dataset not found")
+        if include_attrs:
+            ret.attributes = _inline_attributes(data, path)
         return ret
 
 
@@ -171,8 +173,23 @@ def attributes(
         return {"attributes": attrs}
 
 
-@router.get("/groups/{uuid}")
-def group(req: Request, uuid: H5UUID) -> H5Group:
+def _inline_attributes(
+    data: dict[str, Any], path: list[str]
+) -> dict[str, H5ValuedAttribute]:
+    return {
+        attr.name: attr
+        for attr in _get_obj_attrs(data, path, include_values=True)
+        if isinstance(attr, H5ValuedAttribute)
+    }
+
+
+@router.get("/groups/{uuid}", response_model_exclude_none=True)
+def group(
+    req: Request,
+    uuid: H5UUID,
+    include_links: bool = False,
+    include_attrs: bool = False,
+) -> H5Group:
     data, lock = req.app.state.get_data()
     with lock:
         obj, path = _uuid_to_obj(data, uuid)
@@ -192,6 +209,12 @@ def group(req: Request, uuid: H5UUID) -> H5Group:
                 id=uuid,
                 linkCount=linkCount,
                 attributeCount=len(_get_obj_attrs(data, path)),
+                links=(
+                    {link.title: link for link in _get_group_links(obj, path)}
+                    if include_links
+                    else None
+                ),
+                attributes=_inline_attributes(data, path) if include_attrs else None,
             )
             logger.debug("group is %s", group)
             return group

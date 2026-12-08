@@ -20,12 +20,6 @@ class H5Root(H5Response):
     class_: str = Field("domain", alias="class")
 
 
-class H5Group(H5Response):
-    id: H5UUID
-    linkCount: int = 0
-    attributeCount: int = 0
-
-
 class H5StrType(BaseModel):
     class_: Literal["H5T_STRING"] = Field("H5T_STRING", alias="class")
     length: Literal["H5T_VARIABLE"] = "H5T_VARIABLE"
@@ -98,11 +92,20 @@ class H5Link(H5Times):
     title: str
 
 
+class H5Group(H5Response):
+    id: H5UUID
+    linkCount: int = 0
+    attributeCount: int = 0
+    links: dict[str, H5Link] | None = None
+    attributes: dict[str, H5ValuedAttribute] | None = None
+
+
 class H5Dataset(H5Times):
     id: H5UUID
     attributeCount: int = 0
     shape: H5Shape
     type: H5Type
+    attributes: dict[str, H5ValuedAttribute] | None = None
     creationProperties: dict[str, str | dict[str, str]] = {
         "allocTime": "H5D_ALLOC_TIME_LATE",
         "fillTime": "H5D_FILL_TIME_IFSET",
