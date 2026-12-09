@@ -7,12 +7,21 @@ from typing import Any, ContextManager, Tuple
 import cv2
 import numpy as np
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi_h5 import router
 from fastapi_h5.h5types import H5CalculatedDataset, H5SimpleShape
 from fastapi_h5.utils import _canonical_to_h5
 
 app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Allow all origins
+    allow_credentials=True,
+    allow_methods=["*"],  # Allow all HTTP methods
+    allow_headers=["*"],  # Allow all headers
+)
 
 app.include_router(router)
 

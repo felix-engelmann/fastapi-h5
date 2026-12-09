@@ -1,6 +1,7 @@
 import copy
 import logging
-import uuid as uuid_module
+import sys
+import zlib
 from typing import Any, Literal
 
 import numpy as np
@@ -25,17 +26,66 @@ from fastapi_h5.h5types import (
 
 logger = logging.getLogger()
 
-_UUID_NAMESPACE = uuid_module.uuid5(
-    uuid_module.NAMESPACE_URL,
-    "https://github.com/felix-engelmann/fastapi-h5",
-)
+# Generate the Unicode alphanumeric alphabet
+ALPHABET = "".join(chr(cp) for cp in range(sys.maxunicode + 1) if chr(cp).isalnum())
+PAD = ALPHABET[0]
+ALPHABET = ALPHABET[1:]
+BASE = len(ALPHABET)
+WIDTH = 36
+
+
+def encode(data: bytes) -> str:
+    if not data:
+        return ""
+
+    # Preserve leading zero bytes
+    leading_zeros = len(data) - len(data.lstrip(b"\x00"))
+
+    number = int.from_bytes(data, "big")
+    encoded = []
+
+    while number:
+        number, remainder = divmod(number, BASE)
+        encoded.append(ALPHABET[remainder])
+
+    return ALPHABET[0] * leading_zeros + "".join(reversed(encoded))
+
+
+def decode(encoded: str) -> bytes:
+    if not encoded:
+        return b""
+
+    leading_zeros = len(encoded) - len(encoded.lstrip(ALPHABET[0]))
+
+    number = 0
+    for char in encoded:
+        number = number * BASE + ALPHABET.index(char)
+
+    result = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
+
+    return b"\x00" * leading_zeros + result
+
+
+def encode_padded(data: bytes) -> str:
+    encoded = encode(data)
+
+    if len(encoded) > WIDTH:
+        raise ValueError("Encoded output exceeds 36 characters")
+
+    return encoded.ljust(WIDTH, PAD)
+
+
+def decode_padded(encoded: str) -> bytes:
+    encoded = encoded.rstrip(PAD)
+    return decode(encoded)
 
 
 def _path_to_uuid(path: list[str], collection_type: Literal["g-", "d-"]) -> H5UUID:
     abspath = "/" + "/".join(path)
     logger.debug("abspath %s", abspath)
-    object_uuid = uuid_module.uuid5(_UUID_NAMESPACE, collection_type + abspath)
-    return H5UUID(collection_type + str(object_uuid))
+    compressed = zlib.compress(abspath.encode(), 9, wbits=-15)
+    uuid = encode_padded(compressed)
+    return H5UUID(collection_type + uuid)
 
 
 def _get_obj_at_path(
@@ -57,34 +107,11 @@ def _get_obj_at_path(
 
 def _uuid_to_obj(data: dict[str, Any], uuid: str) -> tuple[Any, list[str]]:
     logger.debug("parse %s", uuid)
-    prefix, _, identifier = uuid.partition("-")
-
-    if prefix not in ("g", "d"):
-        raise KeyError(uuid)
-
-    try:
-        object_uuid = uuid_module.UUID(identifier)
-    except ValueError as exc:
-        raise KeyError(uuid) from exc
-
-    collection_type: Literal["g-", "d-"] = "g-" if prefix == "g" else "d-"
-    canonical_id = collection_type + str(object_uuid)
-
-    def find(obj: Any, path: list[str]) -> tuple[Any, list[str]] | None:
-        if _path_to_uuid(path, collection_type) == canonical_id:
-            return obj, path
-        if isinstance(obj, dict):
-            for name, child in obj.items():
-                if isinstance(name, str) and not name.endswith("_attrs"):
-                    result = find(child, path + [name])
-                    if result is not None:
-                        return result
-        return None
-
-    result = find(data, [])
-    if result is None:
-        raise KeyError(str(object_uuid))
-    return result
+    col_type, path_uuid = uuid.split("-")
+    raw = decode_padded(path_uuid)
+    path = zlib.decompress(raw, wbits=-15).decode()
+    logger.debug("raw path %s", path)
+    return _get_obj_at_path(data, path)
 
 
 def _canonical_to_h5(canonical: str) -> H5Type | None:
